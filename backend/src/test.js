@@ -1,29 +1,55 @@
-async function runTest() {
-  console.log('--- 1. Seeding test user ---');
-  const seedRes = await fetch('http://localhost:3000/api/seed', { method: 'POST' });
-  const seedData = await seedRes.json();
-  const userId = seedData.user._id;
-  console.log('Created User ID:', userId);
+const BASE = 'http://localhost:3000/api';
 
-  console.log('\n--- 2. Placing first valid bet (YES, 50) ---');
-  const bet1Res = await fetch('http://localhost:3000/api/bet', {
+async function run() {
+  const unique = Date.now();
+  console.log('1. Registering user...');
+  const regRes = await fetch(`${BASE}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, prediction: 'YES', amount: 50 })
+    body: JSON.stringify({
+      username: `player_${unique}`,
+      email: `player_${unique}@example.com`,
+      password: 'password123'
+    })
+  });
+  const regData = await regRes.json();
+  console.log('Register:', regRes.status, regData.user?.username, 'Balance:', regData.user?.balance);
+
+  console.log('2. Signing in...');
+  const loginRes = await fetch(`${BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      identifier: `player_${unique}`,
+      password: 'password123'
+    })
+  });
+  const { token } = await loginRes.json();
+  console.log('Login:', loginRes.status, 'Token received:', Boolean(token));
+
+  console.log('3. Placing single bet (stake: 250)...');
+  const bet1Res = await fetch(`${BASE}/bet`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ pick: 'TBD', stake: 250 })
   });
   const bet1Data = await bet1Res.json();
-  console.log(`Response Status: ${bet1Res.status}`);
-  console.log('Response Body:', bet1Data);
+  console.log('First bet:', bet1Res.status, 'New balance:', bet1Data.user?.balance, 'hasPlacedBet:', bet1Data.user?.hasPlacedBet);
 
-  console.log('\n--- 3. Attempting duplicate bet (NO, 100) ---');
-  const bet2Res = await fetch('http://localhost:3000/api/bet', {
+  console.log('4. Attempting second bet (should fail with 409)...');
+  const bet2Res = await fetch(`${BASE}/bet`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId, prediction: 'NO', amount: 100 })
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ pick: 'TBD', stake: 100 })
   });
   const bet2Data = await bet2Res.json();
-  console.log(`Response Status: ${bet2Res.status} (Expected: 409)`);
-  console.log('Response Body:', bet2Data);
+  console.log('Second bet:', bet2Res.status, bet2Data.error);
 }
 
-runTest().catch(console.error);
+run().catch(console.error);
