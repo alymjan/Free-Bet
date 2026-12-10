@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transaction-api
+  namespace: free-bet
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: transaction-api
+  template:
+    metadata:
+      labels:
+        app: transaction-api
+    spec:
+      containers:
+        - name: transaction-api
+          image: alymjanrejepov/free-bet-transaction-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: STARTING_BALANCE
+              value: "1000"
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: free-bet-secrets
+                  key: MONGO_URI
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: free-bet-secrets
+                  key: AUTH_SECRET
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transaction-api
+  namespace: free-bet
+spec:
+  type: ClusterIP
+  selector:
+    app: transaction-api
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000

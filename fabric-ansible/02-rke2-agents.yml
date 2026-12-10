@@ -1,0 +1,30 @@
+---
+- name: Bootstrap RKE2 Agents on worker nodes
+  hosts: rke2_agents
+  become: true
+  tasks:
+    - name: Create RKE2 config directory
+      ansible.builtin.file:
+        path: /etc/rancher/rke2
+        state: directory
+        mode: "0755"
+
+    - name: Write RKE2 agent config pointing to node1
+      ansible.builtin.copy:
+        dest: /etc/rancher/rke2/config.yaml
+        mode: "0644"
+        content: |
+          server: https://{{ hostvars['node1']['rke2_node_ip'] }}:9345
+          token: {{ hostvars['node1']['rke2_join_token'] }}
+          node-ip: {{ rke2_node_ip }}
+
+    - name: Install RKE2 agent
+      ansible.builtin.shell: curl -sfL https://get.rke2.io | INSTALL_RKE2_TYPE="agent" sh -
+      args:
+        creates: /usr/local/bin/rke2
+
+    - name: Enable and start rke2-agent
+      ansible.builtin.systemd:
+        name: rke2-agent
+        enabled: true
+        state: started

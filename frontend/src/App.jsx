@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import './App.css';
 
-const API_BASE = 'http://localhost:3000/api';
+const API_BASE = '/api';
 const TOKEN_STORAGE_KEY = 'free_bet_session_token';
 
 function extractUser(data) {

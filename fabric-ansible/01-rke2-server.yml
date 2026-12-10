@@ -1,0 +1,69 @@
+---
+- name: Bootstrap RKE2 Server on node1
+  hosts: rke2_servers
+  become: true
+  tasks:
+    - name: Create RKE2 config directory
+      ansible.builtin.file:
+        path: /etc/rancher/rke2
+        state: directory
+        mode: "0755"
+
+    - name: Write RKE2 server config bound to L2 VLAN IP
+      ansible.builtin.copy:
+        dest: /etc/rancher/rke2/config.yaml
+        mode: "0644"
+        content: |
+          node-ip: {{ rke2_node_ip }}
+          advertise-address: {{ rke2_node_ip }}
+          tls-san:
+            - {{ rke2_node_ip }}
+            - {{ ansible_host }}
+
+    - name: Install RKE2 server
+      ansible.builtin.shell: curl -sfL https://get.rke2.io | INSTALL_RKE2_TYPE="server" sh -
+      args:
+        creates: /usr/local/bin/rke2
+
+    - name: Enable and start rke2-server
+      ansible.builtin.systemd:
+        name: rke2-server
+        enabled: true
+        state: started
+
+    - name: Wait for node-token to be generated
+      ansible.builtin.wait_for:
+        path: /var/lib/rancher/rke2/server/node-token
+        timeout: 180
+
+    - name: Read RKE2 node-token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/rke2/server/node-token
+      register: rke2_token_raw
+
+    - name: Save join token fact for worker nodes
+      ansible.builtin.set_fact:
+        rke2_join_token: "{{ rke2_token_raw.content | b64decode | trim }}"
+
+    - name: Symlink kubectl and set KUBECONFIG in profile
+      ansible.builtin.file:
+        src: /var/lib/rancher/rke2/bin/kubectl
+        dest: /usr/local/bin/kubectl
+        state: link
+
+    - name: Ensure ~/.kube directory exists for {{ ansible_user }}
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0700"
+
+    - name: Copy rke2.yaml to user kubeconfig
+      ansible.builtin.copy:
+        src: /etc/rancher/rke2/rke2.yaml
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"

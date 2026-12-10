@@ -1,0 +1,23 @@
+---
+- name: Deploy Free-Bet Kubernetes manifests on RKE2
+  hosts: rke2_servers
+  tasks:
+    - name: Copy k8s manifests to node1
+      ansible.builtin.copy:
+        src: ../k8s/
+        dest: "/home/{{ ansible_user }}/free-bet-k8s/"
+        mode: "0644"
+
+    - name: Apply Free-Bet manifests
+      ansible.builtin.command: "kubectl apply -f /home/{{ ansible_user }}/free-bet-k8s/"
+      register: apply_out
+      changed_when: "'created' in apply_out.stdout or 'configured' in apply_out.stdout"
+
+    - name: Show deployed pods and services
+      ansible.builtin.command: kubectl get pods,svc -n free-bet
+      register: status_out
+      changed_when: false
+
+    - name: Print cluster status
+      ansible.builtin.debug:
+        var: status_out.stdout_lines
