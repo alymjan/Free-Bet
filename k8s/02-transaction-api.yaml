@@ -4,7 +4,8 @@ metadata:
   name: transaction-api
   namespace: free-bet
 spec:
-  replicas: 2
+  # Scaled component: 3 replicas, spread across nodes where possible
+  replicas: 3
   selector:
     matchLabels:
       app: transaction-api
@@ -13,17 +14,44 @@ spec:
       labels:
         app: transaction-api
     spec:
+      serviceAccountName: transaction-api
+      automountServiceAccountToken: false
+      securityContext:
+        # Both containers run as the image's unprivileged "node" user (uid 1000),
+        # so they can share the access log on the emptyDir volume
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: transaction-api
+      terminationGracePeriodSeconds: 20
       containers:
+        # --- Main container: the transaction API ---
         - name: transaction-api
-          image: alymjanrejepov/free-bet-transaction-api:latest
-          imagePullPolicy: Always
+          image: alymjanrejepov/free-bet-transaction-api:0.2.0
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 3000
+            - name: http
+              containerPort: 3000
           env:
+            - name: NODE_ENV
+              value: "production"
             - name: PORT
               value: "3000"
             - name: STARTING_BALANCE
               value: "1000"
+            - name: DAILY_WAGER_LIMIT
+              value: "1000"
+            - name: ACCESS_LOG_PATH
+              value: /var/log/app/access.log
             - name: MONGO_URI
               valueFrom:
                 secretKeyRef:
@@ -34,12 +62,77 @@ spec:
                 secretKeyRef:
                   name: free-bet-secrets
                   key: AUTH_SECRET
-          readinessProbe:
+            - name: ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: free-bet-secrets
+                  key: ADMIN_USERNAME
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: free-bet-secrets
+                  key: ADMIN_PASSWORD
+          volumeMounts:
+            - name: access-logs
+              mountPath: /var/log/app
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness: restart the container if the Node process stops responding
+          livenessProbe:
             httpGet:
               path: /api/health
-              port: 3000
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Readiness: only receive traffic while connected to MongoDB
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: http
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+        # --- Sidecar: access logger ---
+        # Streams the API's per-request JSON log from the shared volume to its own
+        # stdout, so request logs are separate from application logs:
+        #   kubectl logs -n free-bet deploy/transaction-api -c access-logger -f
+        - name: access-logger
+          image: busybox:1.36.1
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "exec tail -n 0 -F /var/log/app/access.log"]
+          volumeMounts:
+            - name: access-logs
+              mountPath: /var/log/app
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: access-logs
+          emptyDir:
+            sizeLimit: 32Mi
 ---
 apiVersion: v1
 kind: Service
@@ -47,10 +140,11 @@ metadata:
   name: transaction-api
   namespace: free-bet
 spec:
+  # Internal only: reached through the frontend's nginx at /api
   type: ClusterIP
   selector:
     app: transaction-api
   ports:
     - name: http
       port: 3000
-      targetPort: 3000
+      targetPort: http

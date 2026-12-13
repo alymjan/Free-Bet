@@ -9,13 +9,21 @@
         state: directory
         mode: "0755"
 
-    - name: Write RKE2 agent config pointing to node1
+    # Read the join token straight from the server, so this playbook also works
+    # when run on its own (not only in the same ansible-playbook run as 01).
+    - name: Read RKE2 join token from the server node
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/rke2/server/node-token
+      delegate_to: "{{ groups['rke2_servers'][0] }}"
+      register: rke2_token_raw
+
+    - name: Write RKE2 agent config pointing to the server node
       ansible.builtin.copy:
         dest: /etc/rancher/rke2/config.yaml
-        mode: "0644"
+        mode: "0600"
         content: |
-          server: https://{{ hostvars['node1']['rke2_node_ip'] }}:9345
-          token: {{ hostvars['node1']['rke2_join_token'] }}
+          server: https://{{ hostvars[groups['rke2_servers'][0]]['rke2_node_ip'] }}:9345
+          token: {{ rke2_token_raw.content | b64decode | trim }}
           node-ip: {{ rke2_node_ip }}
           flannel-iface: enp7s0
 
@@ -93,4 +101,4 @@
         name: rke2-fabric-netfix.service
         daemon_reload: true
         enabled: true
-        state: started
+        state: started

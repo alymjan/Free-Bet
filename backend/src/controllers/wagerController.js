@@ -1,124 +1,108 @@
 const mongoose = require('mongoose');
 const { User, Fixture, Wager } = require('../models');
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 
+class WagerError extends Error {
+  constructor(code, status, message) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+// POST /api/wagers { fixtureId, selection: HOME|AWAY, stake }
+// The user always comes from the token, never from the request body.
+// Everything happens in one multi-document transaction, so concurrent requests
+// can never overdraw a balance or slip past the daily wager limit: they all
+// update the same user document, MongoDB detects the write conflict, and
+// withTransaction() retries the loser against fresh data.
 exports.placeWager = async (req, res) => {
-  const { userId, fixtureId, selection, stake } = req.body;
-  const numericStake = Number(stake);
+  const { fixtureId, selection } = req.body || {};
+  const stake = Number(req.body?.stake);
 
-  if (!userId || !fixtureId || !['HOME', 'AWAY'].includes(selection) || numericStake <= 0) {
-    return res.status(400).json({ error: 'Invalid wager payload' });
+  if (
+    !mongoose.isValidObjectId(fixtureId) ||
+    !['HOME', 'AWAY'].includes(selection) ||
+    !Number.isFinite(stake) ||
+    stake < 1
+  ) {
+    return res.status(400).json({
+      error: 'fixtureId, selection (HOME or AWAY) and stake (>= 1) are required'
+    });
   }
 
+  const userId = req.user._id;
   const session = await mongoose.startSession();
   let createdWager = null;
-  let updatedBalance = null;
+  let remainingBalance = null;
 
   try {
     await session.withTransaction(async () => {
-      
-      const fixture = await Fixture.findOne({
-        _id: fixtureId,
-        status: 'OPEN'
-      }).session(session);
-
+      const fixture = await Fixture.findOne({ _id: fixtureId, status: 'OPEN' }).session(session);
       if (!fixture) {
-        throw new Error('FIXTURE_UNAVAILABLE');
+        throw new WagerError('FIXTURE_UNAVAILABLE', 409, 'Fixture is not open for wagers');
       }
 
-      
+      // Harm reduction: cap how much a user can stake in a rolling 24 hours
+      const user = await User.findById(userId).session(session);
+      const [{ total = 0 } = {}] = await Wager.aggregate([
+        { $match: { userId: user._id, createdAt: { $gte: new Date(Date.now() - DAY_MS) } } },
+        { $group: { _id: null, total: { $sum: '$stake' } } }
+      ]).session(session);
+      if (total + stake > user.harmReduction.dailyWagerLimit) {
+        throw new WagerError(
+          'DAILY_LIMIT_REACHED',
+          429,
+          `Daily wager limit of ${user.harmReduction.dailyWagerLimit} reached (staked ${total} in the last 24h)`
+        );
+      }
+
       const updatedUser = await User.findOneAndUpdate(
-        {
-          _id: userId,
-          virtualBalance: { $gte: numericStake }
-        },
-        {
-          $inc: {
-            virtualBalance: -numericStake,
-            'harmReduction.totalStaked': numericStake
-          }
-        },
+        { _id: userId, balance: { $gte: stake } },
+        { $inc: { balance: -stake, 'harmReduction.totalStaked': stake } },
         { new: true, session }
       );
-
       if (!updatedUser) {
-        throw new Error('INSUFFICIENT_VIRTUAL_BALANCE');
+        throw new WagerError('INSUFFICIENT_BALANCE', 400, 'Insufficient virtual balance');
       }
 
-     
-      const oddsTaken =
-        selection === 'HOME' ? fixture.odds.homeDecimal : fixture.odds.awayDecimal;
-      const potentialPayout = Number((numericStake * oddsTaken).toFixed(2));
-
-      const [wagerDoc] = await Wager.create(
+      const oddsTaken = selection === 'HOME' ? fixture.odds.homeDecimal : fixture.odds.awayDecimal;
+      const [wager] = await Wager.create(
         [
           {
             userId,
             fixtureId,
             selection,
-            stake: numericStake,
+            stake,
             oddsTaken,
-            potentialPayout,
-            status: 'PENDING'
+            potentialPayout: Number((stake * oddsTaken).toFixed(2))
           }
         ],
         { session }
       );
 
-      createdWager = wagerDoc;
-      updatedBalance = updatedUser.virtualBalance;
+      createdWager = wager;
+      remainingBalance = updatedUser.balance;
     });
 
-    return res.status(201).json({
-      message: 'Wager placed atomically',
-      remainingBalance: updatedBalance,
-      wager: createdWager
-    });
+    return res.status(201).json({ message: 'Wager placed', remainingBalance, wager: createdWager });
   } catch (err) {
-    const statusMap = {
-      FIXTURE_UNAVAILABLE: 409,
-      INSUFFICIENT_VIRTUAL_BALANCE: 400
-    };
-    const statusCode = statusMap[err.message] || 500;
-    return res.status(statusCode).json({
-      error: err.message || 'Transaction aborted'
-    });
+    if (err instanceof WagerError) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
+    console.error('place wager failed:', err);
+    return res.status(500).json({ error: 'Internal server error' });
   } finally {
     await session.endSession();
   }
 };
 
-
-exports.seedDemoData = async (req, res) => {
-  try {
-    await Promise.all([
-      User.deleteMany({}),
-      Fixture.deleteMany({}),
-      Wager.deleteMany({})
-    ]);
-
-    const user = await User.create({
-      username: 'test_bettor_01',
-      virtualBalance: 100
-    });
-
-    const fixture = await Fixture.create({
-      homeTeam: 'Philadelphia Eagles',
-      awayTeam: 'Dallas Cowboys',
-      sport: 'NFL',
-      odds: { homeDecimal: 1.85, awayDecimal: 2.05 },
-      status: 'OPEN'
-    });
-
-    return res.status(201).json({ user, fixture });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
-};
-
-
-exports.getUserState = async (req, res) => {
-  const user = await User.findById(req.params.userId);
-  const wagers = await Wager.find({ userId: req.params.userId });
-  return res.json({ user, wagerCount: wagers.length, wagers });
+// GET /api/wagers/me - the signed-in user's wager history
+exports.myWagers = async (req, res) => {
+  const wagers = await Wager.find({ userId: req.user._id })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .populate('fixtureId', 'homeTeam awayTeam status winner');
+  return res.json({ balance: req.user.balance, wagerCount: wagers.length, wagers });
 };

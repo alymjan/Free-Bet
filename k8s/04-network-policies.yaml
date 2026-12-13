@@ -1,0 +1,76 @@
+# Network-level authorization: which pod may talk to which.
+# RKE2's default CNI (Canal = Flannel + Calico policy) enforces these.
+#
+#   internet -> frontend:80 -> transaction-api:3000 -> mongo:27017
+#
+# Everything else inside the namespace is denied, so even a compromised
+# frontend pod cannot reach the database directly.
+
+# 1. Deny all ingress to every pod in the namespace by default
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: free-bet
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# 2. Frontend: reachable from anywhere (it is the NodePort entry point)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-from-anywhere
+  namespace: free-bet
+spec:
+  podSelector:
+    matchLabels:
+      app: free-bet-frontend
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 80
+---
+# 3. Transaction API: only the frontend's nginx may call it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-from-frontend
+  namespace: free-bet
+spec:
+  podSelector:
+    matchLabels:
+      app: transaction-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: free-bet-frontend
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# 4. MongoDB: only the transaction API (and other mongo members) may connect
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mongo-from-api
+  namespace: free-bet
+spec:
+  podSelector:
+    matchLabels:
+      app: mongo
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: transaction-api
+        - podSelector:
+            matchLabels:
+              app: mongo
+      ports:
+        - protocol: TCP
+          port: 27017

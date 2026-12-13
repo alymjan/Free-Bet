@@ -49,7 +49,7 @@ function App() {
       setUser(extractUser(data));
       setView('dashboard');
     } catch {
-      setErrorMessage('Could not reach the backend API at http://localhost:3000/api.');
+      setErrorMessage('Could not reach the backend API (/api).');
     } finally {
       setLoading(false);
     }
@@ -105,7 +105,7 @@ function App() {
       setPassword('');
       setStatusMessage(mode === 'register' ? 'Account created.' : 'Signed in.');
     } catch {
-      setErrorMessage('Network error talking to transaction-api on port 3000.');
+      setErrorMessage('Network error talking to the backend API (/api).');
     } finally {
       setLoading(false);
     }

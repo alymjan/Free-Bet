@@ -126,3 +126,27 @@
         daemon_reload: true
         enabled: true
         state: started
+    # RKE2 ships without a StorageClass, so PVCs (MongoDB) would stay Pending.
+    # Install Rancher's local-path provisioner from the copy vendored in this repo.
+    - name: Copy local-path provisioner manifest to the server
+      ansible.builtin.copy:
+        src: cluster-addons/local-path-storage.yaml
+        dest: /var/lib/rancher/rke2/local-path-storage.yaml
+        mode: "0644"
+
+    - name: Wait for the Kubernetes API to accept requests
+      ansible.builtin.command: kubectl get --raw /readyz
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: api_ready
+      until: api_ready.rc == 0
+      retries: 30
+      delay: 5
+      changed_when: false
+
+    - name: Apply local-path provisioner and StorageClass
+      ansible.builtin.command: kubectl apply -f /var/lib/rancher/rke2/local-path-storage.yaml
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      register: lpp_apply
+      changed_when: "'created' in lpp_apply.stdout or 'configured' in lpp_apply.stdout"

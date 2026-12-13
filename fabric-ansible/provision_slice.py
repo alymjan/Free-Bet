@@ -98,8 +98,8 @@ rke2_agents
 [rke2_cluster:vars]
 ansible_user=ubuntu
 ansible_ssh_private_key_file={sliver_key}
-ansible_ssh_common_args='-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ProxyCommand="ssh -W %h:%p -i {bastion_key} -o StrictHostKeyChecking=no {bastion_user}@{bastion_host}"'
+ansible_ssh_common_args='-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ProxyCommand="ssh -W [%h]:%p -i {bastion_key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null {bastion_user}@{bastion_host}"'
 """
 
 Path("inventory.ini").write_text(inventory_text)
-print("Wrote fabric-ansible/inventory.ini successfully.")
+print("Wrote fabric-ansible/inventory.ini successfully.")

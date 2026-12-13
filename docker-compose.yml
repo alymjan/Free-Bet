@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
     
   mongo:
-    image: mongo:7.0
+    image: mongo:7.0.14
     container_name: betting-mongo
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
     ports:
@@ -38,7 +38,13 @@ services:
       - "3000:3000"
     environment:
       - PORT=3000
+      - NODE_ENV=development
       - MONGO_URI=mongodb://mongo:27017/free_bet_v2?replicaSet=rs0
+      # Local development values only; Kubernetes reads these from free-bet-secrets
+      - AUTH_SECRET=dev-secret-change-in-production
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD=admin-dev-password
+      - CORS_ORIGINS=http://localhost:5173
     depends_on:
       mongo:
         condition: service_healthy

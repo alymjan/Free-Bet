@@ -1,0 +1,109 @@
+# Persistence layer: single-member MongoDB replica set (rs0).
+# A replica set is required for multi-document transactions, which the
+# wager and settlement endpoints depend on, even with only one member.
+#
+# Data lives on a PersistentVolumeClaim (5Gi, StorageClass "local-path",
+# installed by fabric-ansible/01-rke2-server.yml), so it survives pod
+# deletion and restarts. Apply after k8s/ (it needs the namespace):
+#   kubectl apply -f k8s/ -f storage/
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo-headless
+  namespace: free-bet
+spec:
+  clusterIP: None
+  # Publish mongo-0's DNS record before it is Ready, so the replica set can
+  # be initiated with its stable hostname on first boot
+  publishNotReadyAddresses: true
+  selector:
+    app: mongo
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: 27017
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  namespace: free-bet
+spec:
+  serviceName: mongo-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongo
+  template:
+    metadata:
+      labels:
+        app: mongo
+    spec:
+      serviceAccountName: mongo
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: mongo
+          image: mongo:7.0.14
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--replSet"
+            - "rs0"
+            - "--bind_ip_all"
+            - "--port"
+            - "27017"
+            # Keep the cache well inside the container memory limit
+            - "--wiredTigerCacheSizeGB"
+            - "0.25"
+          ports:
+            - name: mongo
+              containerPort: 27017
+          volumeMounts:
+            - name: mongo-data
+              mountPath: /data/db
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - |
+                    until mongosh --port 27017 --quiet --eval "db.adminCommand('ping')" >/dev/null 2>&1; do sleep 2; done
+                    mongosh --port 27017 --quiet --eval '
+                      try {
+                        rs.status();
+                      } catch (e) {
+                        rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongo-0.mongo-headless.free-bet.svc.cluster.local:27017"}]});
+                      }
+                    '
+          # Liveness: is mongod answering at all?
+          livenessProbe:
+            exec:
+              command: ["mongosh", "--port", "27017", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 4
+          # Readiness: is the replica set initiated (needed for transactions)?
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--port", "27017", "--quiet", "--eval", "rs.status().ok"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 10
+  volumeClaimTemplates:
+    - metadata:
+        name: mongo-data
+      spec:
+        storageClassName: local-path
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

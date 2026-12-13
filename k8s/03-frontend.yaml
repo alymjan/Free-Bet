@@ -13,19 +13,37 @@ spec:
       labels:
         app: free-bet-frontend
     spec:
+      serviceAccountName: free-bet-frontend
+      automountServiceAccountToken: false
       containers:
         - name: frontend
-          image: alymjanrejepov/free-bet-frontend:latest
-          imagePullPolicy: Always
+          image: alymjanrejepov/free-bet-frontend:0.2.0
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 80
+            - name: http
+              containerPort: 80
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /
-              port: 80
+              port: http
             initialDelaySeconds: 3
             periodSeconds: 5
 ---
+# The single external entry point. nginx serves the React app and proxies
+# /api/ to the internal transaction-api ClusterIP Service.
 apiVersion: v1
 kind: Service
 metadata:
@@ -38,5 +56,5 @@ spec:
   ports:
     - name: http
       port: 80
-      targetPort: 80
+      targetPort: http
       nodePort: 30080

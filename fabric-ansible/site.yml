@@ -1,0 +1,15 @@
+---
+# Full bring-up in one command, in order:
+#   ansible-playbook site.yml
+# proxy.py must already be listening on 127.0.0.1:9999 on every node (see 00-nat64.yml).
+- name: Proxy and DNS setup
+  ansible.builtin.import_playbook: 00-nat64.yml
+
+- name: RKE2 server and storage provisioner
+  ansible.builtin.import_playbook: 01-rke2-server.yml
+
+- name: RKE2 agents
+  ansible.builtin.import_playbook: 02-rke2-agents.yml
+
+- name: Free-Bet application
+  ansible.builtin.import_playbook: 03-deploy-free-bet.yml
