@@ -13,8 +13,40 @@
       register: apply_out
       changed_when: "'created' in apply_out.stdout or 'configured' in apply_out.stdout"
 
+    - name: Wait for MongoDB StatefulSet pod mongo-0 to be Ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready pod/mongo-0 -n free-bet --timeout=180s
+      changed_when: false
+
+    - name: Initialize MongoDB replica set rs0 if not already initialized
+      ansible.builtin.shell: |
+        set -euo pipefail
+        STATE=$(kubectl exec -n free-bet mongo-0 -- mongosh --quiet --eval "try { rs.status().ok } catch (e) { 0 }")
+        if [ "$STATE" != "1" ]; then
+          kubectl exec -n free-bet mongo-0 -- mongosh --quiet --eval '
+            rs.initiate({
+              _id: "rs0",
+              members: [{ _id: 0, host: "mongo-0.mongo-headless.free-bet.svc.cluster.local:27017" }]
+            })
+          '
+          echo "INITIALIZED"
+        else
+          echo "ALREADY_INITIALIZED"
+        fi
+      args:
+        executable: /bin/bash
+      register: mongo_rs_init
+      changed_when: "'INITIALIZED' in mongo_rs_init.stdout and 'ALREADY_INITIALIZED' not in mongo_rs_init.stdout"
+
+    - name: Wait for transaction-api and free-bet-frontend rollouts
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - kubectl rollout status deployment/transaction-api -n free-bet --timeout=180s
+        - kubectl rollout status deployment/free-bet-frontend -n free-bet --timeout=180s
+      changed_when: false
+
     - name: Show deployed pods and services
-      ansible.builtin.command: kubectl get pods,svc -n free-bet
+      ansible.builtin.command: kubectl get pods,svc -n free-bet -o wide
       register: status_out
       changed_when: false
 

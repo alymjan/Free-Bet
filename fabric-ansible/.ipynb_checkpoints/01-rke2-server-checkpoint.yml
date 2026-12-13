@@ -1,0 +1,128 @@
+---
+- name: Bootstrap RKE2 Server on node1
+  hosts: rke2_servers
+  become: true
+  tasks:
+    - name: Create RKE2 config directory
+      ansible.builtin.file:
+        path: /etc/rancher/rke2
+        state: directory
+        mode: "0755"
+
+    - name: Write RKE2 server config bound to L2 VLAN IP
+      ansible.builtin.copy:
+        dest: /etc/rancher/rke2/config.yaml
+        mode: "0644"
+        content: |
+          node-ip: {{ rke2_node_ip }}
+          advertise-address: {{ rke2_node_ip }}
+          flannel-iface: enp7s0
+          tls-san:
+            - {{ rke2_node_ip }}
+            - {{ ansible_host }}
+
+    - name: Install RKE2 server
+      ansible.builtin.shell: curl -sfL https://get.rke2.io | INSTALL_RKE2_TYPE="server" sh -
+      environment:
+        HTTP_PROXY: http://127.0.0.1:9999
+        HTTPS_PROXY: http://127.0.0.1:9999
+      args:
+        creates: /usr/local/bin/rke2
+
+    - name: Enable and start rke2-server
+      ansible.builtin.systemd:
+        name: rke2-server
+        enabled: true
+        state: started
+
+    - name: Wait for node-token to be generated
+      ansible.builtin.wait_for:
+        path: /var/lib/rancher/rke2/server/node-token
+        timeout: 180
+
+    - name: Read RKE2 node-token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/rke2/server/node-token
+      register: rke2_token_raw
+
+    - name: Save join token fact for worker nodes
+      ansible.builtin.set_fact:
+        rke2_join_token: "{{ rke2_token_raw.content | b64decode | trim }}"
+
+    - name: Symlink kubectl and set KUBECONFIG in profile
+      ansible.builtin.file:
+        src: /var/lib/rancher/rke2/bin/kubectl
+        dest: /usr/local/bin/kubectl
+        state: link
+
+    - name: Ensure ~/.kube directory exists for {{ ansible_user }}
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0700"
+
+    - name: Copy rke2.yaml to user kubeconfig
+      ansible.builtin.copy:
+        src: /etc/rancher/rke2/rke2.yaml
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+
+    - name: Persist loose rp_filter for asymmetric VXLAN/ClusterIP return paths
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-rke2-flannel.conf
+        mode: "0644"
+        content: |
+          net.ipv4.conf.all.rp_filter=2
+          net.ipv4.conf.default.rp_filter=2
+          net.ipv4.conf.enp7s0.rp_filter=2
+          net.ipv4.conf.flannel/1.rp_filter=2
+
+    - name: Wait for flannel.1 VXLAN interface to be created
+      ansible.builtin.wait_for:
+        path: /sys/class/net/flannel.1
+        timeout: 180
+
+    - name: Apply sysctl settings immediately
+      ansible.builtin.command: sysctl --system
+      changed_when: false
+
+    - name: Disable virtio NIC TX/RX checksum offload on enp7s0
+      ansible.builtin.command: ethtool -K enp7s0 rx off tx off
+      changed_when: false
+
+    - name: Ensure Kubernetes ClusterIP CIDR (10.43.0.0/16) routes via flannel.1
+      ansible.builtin.command: ip route replace 10.43.0.0/16 dev flannel.1
+      changed_when: false
+
+    - name: Install systemd service to restore flannel.1 route and NIC offloads on boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/rke2-fabric-netfix.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Configure enp7s0 offloads and 10.43.0.0/16 flannel.1 route for RKE2
+          After=network-online.target rke2-server.service
+          Wants=network-online.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStartPre=/bin/bash -c 'for i in $(seq 1 60); do [ -d /sys/class/net/flannel.1 ] && exit 0; sleep 2; done; exit 1'
+          ExecStart=/sbin/ethtool -K enp7s0 rx off tx off
+          ExecStart=/sbin/ip route replace 10.43.0.0/16 dev flannel.1
+          ExecStart=/sbin/sysctl -p /etc/sysctl.d/99-rke2-flannel.conf
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable rke2-fabric-netfix service
+      ansible.builtin.systemd:
+        name: rke2-fabric-netfix.service
+        daemon_reload: true
+        enabled: true
+        state: started

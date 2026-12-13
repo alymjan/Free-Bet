@@ -9,23 +9,68 @@ SUBNET = ipaddress.IPv4Network("192.168.1.0/24")
 
 fablib = fablib_manager()
 
-# 1. Define slice topology (3 nodes + isolated L2 network)
-slice_obj = fablib.new_slice(name=SLICE_NAME)
-net = slice_obj.add_l2network(name="rke2-vlan", subnet=SUBNET)
+# 1. Renew bastion keys and persist config
+fablib.verify_and_configure()
+fablib.save_config()
 
-for name in NODE_NAMES:
-    node = slice_obj.add_node(name=name, cores=4, ram=8, disk=40, image=IMAGE)
-    iface = node.add_component(model="NIC_Basic", name="nic1").get_interfaces()[0]
-    iface.set_mode("auto")
-    net.add_interface(iface)
+def delete_existing_slice():
+    try:
+        old_slice = fablib.get_slice(name=SLICE_NAME)
+        old_slice.delete()
+    except Exception:
+        pass
 
-# 2. Submit and wait for nodes to boot and configure L2 IPs
-print(f"Submitting slice '{SLICE_NAME}'...")
-slice_obj.submit()
+# 2. Rank active sites by available cores & disk (preferring spacious sites)
+sites = fablib.list_sites(output="list", force_refresh=True)
+candidates = [
+    s for s in sites
+    if s.get("state") == "Active"
+    and s.get("cores_available", 0) >= 12
+    and s.get("ram_available", 0) >= 24
+    and s.get("disk_available", 0) >= 80
+]
+candidates.sort(
+    key=lambda s: (s.get("cores_available", 0), s.get("disk_available", 0)),
+    reverse=True,
+)
+if not candidates:
+    raise RuntimeError("No FABRIC site currently has enough free resources.")
+
+# 3. Try top candidate sites until one schedules all 3 nodes cleanly
+slice_obj = None
+for site_info in candidates[:6]:
+    site = site_info["name"]
+    delete_existing_slice()
+    print(
+        f"Trying site {site} "
+        f"(cores={site_info['cores_available']}, ram={site_info['ram_available']}, disk={site_info['disk_available']})..."
+    )
+    try:
+        candidate_slice = fablib.new_slice(name=SLICE_NAME)
+        net = candidate_slice.add_l2network(name="rke2-vlan", subnet=SUBNET)
+        for name in NODE_NAMES:
+            node = candidate_slice.add_node(
+                name=name, site=site, cores=2, ram=4, disk=15, image=IMAGE
+            )
+            iface = node.add_component(model="NIC_Basic", name="nic1").get_interfaces()[0]
+            iface.set_mode("auto")
+            net.add_interface(iface)
+
+        candidate_slice.submit()
+        slice_obj = candidate_slice
+        print(f"Slice '{SLICE_NAME}' active on {site}!")
+        break
+    except Exception as e:
+        print(f"Site {site} failed ({e}); trying next site...")
+
+if slice_obj is None:
+    raise RuntimeError("Failed to provision slice across top candidate sites.")
+
+# 4. Wait for SSH and configure L2 VLAN IPs
 slice_obj.wait_ssh(timeout=600, interval=10)
 slice_obj.post_boot_config()
 
-# 3. Collect management IPs and 192.168.1.x VLAN IPs, then write inventory.ini
+# 5. Collect management IPs and 192.168.1.x VLAN IPs, then write inventory.ini
 bastion_host = fablib.get_bastion_host()
 bastion_user = fablib.get_bastion_username()
 bastion_key = fablib.get_bastion_key_location()
